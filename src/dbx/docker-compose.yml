@@ -1,0 +1,103 @@
+# ============================================================
+# dbx v0.6.83 (#866, wave93, coordinator revision 2026-12-18)
+# - Upstream image t8y2/dbx:0.6.83 (Hub tag verified 2026-12-18:
+#   amd64 162,880,117 B sha256:14c6087efaba / arm64 160,795,500 B
+#   sha256:271a92c81adf; manifest sha256:96b9105836ea; pushed
+#   2026-12-17; latest stable, supersedes 0.6.82).
+#   Apache-2.0 (see upstream-LICENSE.txt).
+# - Single container, one published port: the web UI (4224
+#   inside the container) at http://<NAS>:19489/. No external
+#   database: the app's own metadata lives in /app/data/dbx.db
+#   (SQLite, upstream default DBX_DATA_DIR=/app/data).
+#   The databases dbx connects to are provided by the user;
+#   none is bundled or required.
+# - Data directories (upstream README + deploy/Dockerfile):
+#   /app/data (dbx.db + .dbx/secret.key, the encryption key
+#   for stored connection credentials, created on first use)
+#   and /app/backups (DBX_BACKUP_ROOT, scheduled backups).
+#   Both are mounted from the app data folder.
+# - Auth (upstream main, crates/dbx-web/src/auth.rs):
+#   NO default password. DBX_PASSWORD unset + no saved hash
+#   would open a first-run setup flow to the first visitor,
+#   so this package instead generates a random 24-char
+#   password at first boot (OpeniLink precedent), stores it
+#   at /app/data/.dbx-password (mode 600, survives restarts
+#   so the login stays stable) and exports it as
+#   DBX_PASSWORD before exec. The upstream fixed default is
+#   never used and DBX_DISABLE_PASSWORD is never set.
+#   Single shared password, no per-user accounts (upstream
+#   design); disclosed in .lang / api_disclosure.
+# - DBX_STATIC_DIR is set explicitly here even though the
+#   image ENV already sets it (/app/static): without it the
+#   binary serves no frontend at all (main.rs: Dir source
+#   only when the var is set, Embedded only if built with
+#   embed-static; this image has no embedded frontend, so
+#   GET / is 404 when the var is missing — proven in the
+#   boot check when the harness env dropped the image ENV).
+#   DBX_DATA_DIR / DBX_BACKUP_ROOT are likewise repeated
+#   from the image ENV so the package is self-contained.
+# - AI assistant is optional and needs the user's own API
+#   key (Claude / OpenAI / Google / local model via Ollama);
+#   nothing is sent to an AI provider unless the user
+#   configures one (upstream ai.rs: empty key fails closed).
+#   MCP server is a separate package, not included.
+# - Telemetry: none found in upstream source (checked
+#   2026-12-18). Update check is on-demand: opening it in
+#   the app queries GitHub / R2 / CNB for latest release
+#   info; no automatic check at startup was found.
+# - No HEALTHCHECK in the upstream Dockerfile and the final
+#   image is debian:bookworm-slim with no wget/curl
+#   installed (only ca-certificates, fontconfig, fonts,
+#   libfreetype6, libssl3, openjdk-17-jre-headless).
+#   The compose therefore probes GET / with bash /dev/tcp
+#   (debian slim ships bash; / is a static page served
+#   without a session). TO CONFIRM at boot check: bash
+#   exists in the published image and the probe exits 0.
+# - Upstream Dockerfile has no USER directive (runs as root
+#   by default); this package pins user 1000:1000.
+#   TO CONFIRM at boot check: the web server starts and
+#   writes /app/data as uid 1000.
+# - No secrets are set in environment on purpose: no
+#   DBX_PASSWORD literal, no DBX_SECRET_KEY, no AI API key.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: t8y2/dbx:0.6.83
+    container_name: __APP_ID__
+    restart: unless-stopped
+    environment:
+      - TZ=Etc/UTC
+      - DBX_STATIC_DIR=/app/static
+      - DBX_DATA_DIR=/app/data
+      - DBX_BACKUP_ROOT=/app/backups
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/app/data
+      - /Volume1/DockerAppData/__APP_ID__/backups:/app/backups
+    ports:
+      - "19489:4224"
+    user: "1000:1000"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /app/data /app/backups
+        if [ ! -f /app/data/.dbx-password ]; then
+          tr -dc 'a-zA-Z0-9' < /dev/urandom | head -c 24 > /app/data/.dbx-password
+          chmod 600 /app/data/.dbx-password
+        fi
+        export DBX_PASSWORD="$$(cat /app/data/.dbx-password)"
+        exec dbx-web
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/4224;printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3;grep -q 200 <&3"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+x-app-meta:
+  web:
+    port: 19489
+    protocol: http
